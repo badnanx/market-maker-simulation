@@ -6,12 +6,11 @@ matplotlib.use('TkAgg')
 import matplotlib.pyplot as plt
 
 
-def run_market_simulation():
+def run_market_simulation(risk_aversion_param, volatility_param):
     """
     Simulates a market where a price moves randomly.
     """
     true_price = 100.00  # Start the price at $100.00
-    print("--- Market Simulation Started ---")
 
     inventory, cash, pnl = 0, 0.0, 0.0
     price_history, pnl_history, inventory_history = [], [], []
@@ -19,21 +18,35 @@ def run_market_simulation():
     # We'll run the simulation for 1000 steps (or "ticks")
     for _ in range(1000):
         # The price will move up or down by 1 cent with equal probability
-        random_move = np.random.choice([-0.01, 0.01])
+        random_move = np.random.choice([-volatility_param, volatility_param])
         true_price += random_move
-        bid_price = true_price - 0.01  # Bid price is 1 cent lower than true price
-        ask_price = true_price + 0.01  # Ask price is 1 cent higher than true price
 
-        possible_events = ["BUYER_ARRIVES", "SELLER_ARRIVES", "NO_EVENT"]
-        event = np.random.choice(possible_events)#, p=[0.4, 0.4, 0.2]
+        # "Smart" market maker sets bid and ask prices based on inventory
+        inventory_adjustment = inventory * risk_aversion_param
+        bid_price = true_price - 0.01 - inventory_adjustment
+        ask_price = true_price + 0.01 - inventory_adjustment
+        
+        base_trade_prob = 0.5
+        trade_sensitivity = 1.0
 
-        if event == "BUYER_ARRIVES" and inventory > 0:
+        buyer_edge = true_price - ask_price
+        seller_edge = bid_price - true_price
+
+        buy_prob = base_trade_prob + (buyer_edge * trade_sensitivity)
+        sell_prob = base_trade_prob + (seller_edge * trade_sensitivity)
+
+        final_buy_prob = np.clip(buy_prob, 0.0, 1.0)
+        final_sell_prob = np.clip(sell_prob, 0.0, 1.0)
+
+        # Check if a buyer arrives
+        if np.random.rand() < final_buy_prob:
             inventory -= 1
             cash += ask_price
-        elif event == "SELLER_ARRIVES":
+
+        # Check if a seller arrives
+        if np.random.rand() < final_sell_prob:
             inventory += 1
             cash -= bid_price
-        # If NO_EVENT, do nothing
 
         pnl = cash + (inventory * true_price)
 
@@ -41,41 +54,54 @@ def run_market_simulation():
         pnl_history.append(pnl)
         inventory_history.append(inventory)
 
-        print(f"Price: ${true_price:.2f} | Bid: ${bid_price:.2f} | Ask: ${ask_price:.2f} | Event: {event} | Inventory: {inventory} | Cash: {cash} | PnL: ${pnl:.2f}")
+    # Calculate performance metrics
+    final_pnl = pnl_history[-1]
+    inventory_std_dev = np.std(inventory_history)
+    
+    return final_pnl, inventory_std_dev
+
+if __name__ == "__main__":    
+    np.random.seed(42)     
+ 
+    volatilities_to_test = [0.01, 0.05] # 0.01 = Calm Market, 0.05 = Stormy Market
+    strategies_to_test = [0.0, 0.01, 0.1, .5] # 0.0 = Dumb, 0.1+ = Smart
+    
+    num_simulations = 500 # Runs per combination
+
+    print(f"--- Running 2-Variable Monte Carlo Experiment ---")
+    
+    # Outer loop: Iterate through each market type
+    for vol_param in volatilities_to_test:
         
-        # Pause for a brief moment to make the simulation watchable
-        #time.sleep(0.05)
+        print(f"\n=================================================")
+        print(f"TESTING MARKET: Volatility = {vol_param}")
+        print(f"=================================================")
+        
+        # Inner loop: Iterate through each strategy in this market
+        for strategy_param in strategies_to_test:          
+            all_pnls = []
+            all_inventory_stds = []
 
-    print("--- Market Simulation Ended ---")
+            for _ in range(num_simulations):
+                pnl, std_dev = run_market_simulation(
+                    risk_aversion_param=strategy_param, 
+                    volatility_param=vol_param
+                )                
+                all_pnls.append(pnl)
+                all_inventory_stds.append(std_dev)
 
-    # Creating plots
-    x_axis = list(range(1000))
-    plt.figure(figsize=(15, 10))
-    plt.subplot(3, 1, 1)
-    plt.plot(x_axis, price_history, label='Price', color='blue')
-    plt.title('Price Over Time')
-    plt.xlabel('Time')
-    plt.ylabel('Price ($)')
-    plt.grid()
-    plt.legend()
-    plt.subplot(3, 1, 2)
-    plt.plot(x_axis, pnl_history, label='PnL', color='green')
-    plt.title('PnL Over Time')
-    plt.xlabel('Time')
-    plt.ylabel('PnL ($)')
-    plt.grid()
-    plt.legend()
-    plt.subplot(3, 1, 3)
-    plt.plot(x_axis, inventory_history, label='Inventory', color='red')
-    plt.title('Inventory Over Time')
-    plt.xlabel('Time')
-    plt.ylabel('Inventory (units)')
-    plt.grid()
-    plt.legend()
-    plt.tight_layout()
-    plt.show()    
+            average_pnl = np.mean(all_pnls)
+            average_std_dev = np.mean(all_inventory_stds)
 
+            # Calculate Sharpe Ratio, handling the case where risk is zero
+            if average_std_dev > 0:
+                simple_sharpe_ratio = average_pnl / average_std_dev
+            else:
+                simple_sharpe_ratio = np.inf  # Infinite Sharpe if no risk
 
-# This is a standard Python convention to run the main function
-if __name__ == "__main__":
-    run_market_simulation()
+            print(f"\n--- Strategy (Risk Param = {strategy_param}) ---")
+            print(f"    Average Final PnL: ${average_pnl:.2f}")
+            print(f"    Average Inventory Std Dev: {average_std_dev:.2f} units")
+            print(f"    Simple Sharpe Ratio: {simple_sharpe_ratio:.2f}")
+
+    print(f"\n--- Experiment Complete ---\n")
