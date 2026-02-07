@@ -1,32 +1,55 @@
 # Market Maker Simulation
 
-This is a Python-based simulation, built in preparation for the Jane Street "IN FOCUS" program, that models the behavior of a quantitative market maker.
+A Python-based Monte Carlo simulation of a simple quantitative market-making strategy, built to study the tradeoff between profitability and inventory risk.
 
-## Core Concepts
+## Overview
 
-This project scientifically tests and validates a "smart" market-making strategy against a "dumb" baseline, exploring key concepts in quantitative finance:
+The model simulates a single asset whose true price follows a random walk. A market maker continuously posts bid and ask quotes around a reservation price that is dynamically adjusted based on current inventory. Order arrivals are stochastic and depend on how attractive the quoted prices are relative to the true market price.
 
-* **Market Simulation:** The `true_price` of an asset is modeled as a random walk with variable volatility.
-* **"Smart" Event Logic:** Unlike a simple random choice, the probability of a buyer or seller arriving is dynamically calculated based on how "good" the market maker's price is compared to the `true_price`.
-* **Risk Management (Inventory Skew):** The "smart" strategy's pricing dynamically changes based on its current inventory, skewing prices to manage risk and avoid holding a large position.
+The goal is to evaluate how inventory aversion affects:
+- Profit and loss (PnL)
+- Inventory volatility (risk)
+- Risk-adjusted performance
 
-## How It Works: A Monte Carlo Laboratory
+## Model Details
 
-The simulation is built as a 2-variable Monte Carlo laboratory that tests a matrix of strategies and market conditions.
+- **Price dynamics:** discrete random walk
+- **Quoting strategy:** symmetric spread around a reservation price
+- **Inventory control:** reservation price shifts linearly with inventory  
+- **Order arrivals:** probabilistic, increasing as quotes move closer to the true price
+- **Evaluation:** Monte Carlo simulation over multiple market regimes
 
-It runs each `(strategy, volatility)` pair 500 times and compares their performance based on three key metrics:
-1.  **Average PnL:** The average profit or loss.
-2.  **Average Inventory Std Dev:** The average risk (inventory volatility).
-3.  **Simple Sharpe Ratio:** The final risk-adjusted return (PnL / Risk).
+The key strategy parameter is `inv_k`, which controls how aggressively the market maker pushes inventory back toward zero.
 
-This allows for a scientific, unbiased comparison to find the optimal strategy.
+## Experiments
 
-## How to Run
+We run a grid of simulations across:
+- Two market regimes (low and high volatility)
+- Multiple inventory aversion levels (`inv_k`)
+- 500 Monte Carlo runs per configuration
 
-1.  Clone the repository.
-2.  `source venv/bin/activate`
-3.  `python3 main.py`
+For each configuration, we measure:
+- Mean final PnL
+- Standard deviation of final PnL
+- Mean inventory volatility
+- A Sharpe-like metric (mean PnL / std PnL)
 
 ## Results
 
-The Monte Carlo simulation consistently shows that a moderate risk-aversion parameter (e.g., 0.01) achieves the highest Sharpe Ratio, effectively balancing profitability and risk management, especially in higher volatility markets. Very aggressive risk aversion (e.g., 0.5) minimizes risk but destroys profitability.
+### Risk-adjusted performance
+![Sharpe-like vs inv_k](figs/combined_sharpe.png)
+
+### Mean profitability
+![Mean PnL vs inv_k](figs/combined_meanpnl.png)
+
+Across both market regimes, moderate inventory aversion (`inv_k ≈ 0.005–0.01`) significantly reduces inventory risk while maintaining positive average PnL, resulting in the strongest risk-adjusted performance. Very low `inv_k` leads to excessive inventory volatility, while very high `inv_k` suppresses trading and profitability.
+
+## How to Run
+
+```bash
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+
+python main.py
+python plot_combined.py

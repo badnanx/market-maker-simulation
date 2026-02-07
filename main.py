@@ -1,107 +1,154 @@
+import csv
 import numpy as np
-import time
-import matplotlib
-
-matplotlib.use('TkAgg')
-import matplotlib.pyplot as plt
+from dataclasses import dataclass
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 
-def run_market_simulation(risk_aversion_param, volatility_param):
-    """
-    Simulates a market where a price moves randomly.
-    """
-    true_price = 100.00  # Start the price at $100.00
+@dataclass(frozen=True)
+class SimParams:
+    n_steps: int = 1000
+    start_price: float = 100.0
+    step_size: float = 0.01
 
-    inventory, cash, pnl = 0, 0.0, 0.0
-    price_history, pnl_history, inventory_history = [], [], []
+    half_spread: float = 0.01
+    inv_k: float = 0.01          # inventory penalty (reservation price shift)
 
-    # We'll run the simulation for 1000 steps (or "ticks")
-    for _ in range(1000):
-        # The price will move up or down by 1 cent with equal probability
-        random_move = np.random.choice([-volatility_param, volatility_param])
-        true_price += random_move
+    base_arrival: float = 0.35   # baseline per-tick chance of an arrival
+    alpha: float = 60.0          # sensitivity of arrivals to quote distance from mid
 
-        # "Smart" market maker sets bid and ask prices based on inventory
-        inventory_adjustment = inventory * risk_aversion_param
-        bid_price = true_price - 0.01 - inventory_adjustment
-        ask_price = true_price + 0.01 - inventory_adjustment
-        
-        base_trade_prob = 0.5
-        trade_sensitivity = 1.0
+    one_event_per_tick: bool = True
 
-        buyer_edge = true_price - ask_price
-        seller_edge = bid_price - true_price
 
-        buy_prob = base_trade_prob + (buyer_edge * trade_sensitivity)
-        sell_prob = base_trade_prob + (seller_edge * trade_sensitivity)
+def sigmoid(x: float) -> float:
+    return 1.0 / (1.0 + np.exp(-x))
 
-        final_buy_prob = np.clip(buy_prob, 0.0, 1.0)
-        final_sell_prob = np.clip(sell_prob, 0.0, 1.0)
 
-        # Check if a buyer arrives
-        if np.random.rand() < final_buy_prob:
-            inventory -= 1
-            cash += ask_price
+def run_one(params: SimParams, seed: int) -> tuple[float, float]:
+    rng = np.random.default_rng(seed)
 
-        # Check if a seller arrives
-        if np.random.rand() < final_sell_prob:
-            inventory += 1
-            cash -= bid_price
+    mid = params.start_price
+    inv = 0
+    cash = 0.0
 
-        pnl = cash + (inventory * true_price)
+    inv_hist = np.empty(params.n_steps, dtype=np.int32)
 
-        price_history.append(true_price)
-        pnl_history.append(pnl)
-        inventory_history.append(inventory)
+    for t in range(params.n_steps):
+        mid += rng.choice([-params.step_size, params.step_size])
 
-    # Calculate performance metrics
-    final_pnl = pnl_history[-1]
-    inventory_std_dev = np.std(inventory_history)
-    
-    return final_pnl, inventory_std_dev
+        # reservation price: shift center against inventory
+        # long inventory => lower reservation price (encourage sells, discourage buys)
+        r = mid - params.inv_k * inv
 
-if __name__ == "__main__":    
-    np.random.seed(42)     
- 
-    volatilities_to_test = [0.01, 0.05] # 0.01 = Calm Market, 0.05 = Stormy Market
-    strategies_to_test = [0.0, 0.01, 0.1, .5] # 0.0 = Dumb, 0.1+ = Smart
-    
-    num_simulations = 500 # Runs per combination
+        bid = r - params.half_spread
+        ask = r + params.half_spread
 
-    print(f"--- Running 2-Variable Monte Carlo Experiment ---")
-    
-    # Outer loop: Iterate through each market type
-    for vol_param in volatilities_to_test:
-        
-        print(f"\n=================================================")
-        print(f"TESTING MARKET: Volatility = {vol_param}")
-        print(f"=================================================")
-        
-        # Inner loop: Iterate through each strategy in this market
-        for strategy_param in strategies_to_test:          
-            all_pnls = []
-            all_inventory_stds = []
+        # arrivals increase when quotes are closer to the true mid
+        # distance from mid is what matters (not the sign)
+        d_buy = ask - mid   # how "expensive" your ask is vs mid
+        d_sell = mid - bid  # how "cheap" your bid is vs mid
 
-            for _ in range(num_simulations):
-                pnl, std_dev = run_market_simulation(
-                    risk_aversion_param=strategy_param, 
-                    volatility_param=vol_param
-                )                
-                all_pnls.append(pnl)
-                all_inventory_stds.append(std_dev)
+        p_buy = params.base_arrival * sigmoid(-params.alpha * d_buy)
+        p_sell = params.base_arrival * sigmoid(-params.alpha * d_sell)
 
-            average_pnl = np.mean(all_pnls)
-            average_std_dev = np.mean(all_inventory_stds)
+        p_buy = float(np.clip(p_buy, 0.0, 1.0))
+        p_sell = float(np.clip(p_sell, 0.0, 1.0))
 
-            # Calculate Sharpe Ratio, handling the case where risk is zero
-            if average_std_dev > 0:
-                simple_sharpe_ratio = average_pnl / average_std_dev
-            else:
-                simple_sharpe_ratio = np.inf  # Infinite Sharpe if no risk
+        if params.one_event_per_tick:
+            u = rng.random()
+            if u < p_buy:
+                inv -= 1
+                cash += ask
+            elif u < p_buy + p_sell:
+                inv += 1
+                cash -= bid
+        else:
+            if rng.random() < p_buy:
+                inv -= 1
+                cash += ask
+            if rng.random() < p_sell:
+                inv += 1
+                cash -= bid
 
-            print(f"\n--- Strategy (Risk Param = {strategy_param}) ---")
-            print(f"    Average Final PnL: ${average_pnl:.2f}")
-            print(f"    Average Inventory Std Dev: {average_std_dev:.2f} units")
-            print(f"    Simple Sharpe Ratio: {simple_sharpe_ratio:.2f}")
+        inv_hist[t] = inv
 
-    print(f"\n--- Experiment Complete ---\n")
+    final_pnl = cash + inv * mid
+    inv_std = float(np.std(inv_hist))
+    return float(final_pnl), inv_std
+
+
+def run_grid(step_sizes, inv_ks, num_sims, base_seed=12345, max_workers=4):
+    print("--- Running Monte Carlo Experiment (Parallel) ---")
+
+    # Open CSV for the whole experiment so writer stays valid
+    with open("results.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "step_size",
+            "inv_k",
+            "mean_pnl",
+            "std_pnl",
+            "se_pnl",
+            "mean_inv_std",
+            "sharpe_like"
+        ])
+
+        for step_size in step_sizes:
+            print("\n=================================================")
+            print(f"MARKET: step_size = {step_size}")
+            print("=================================================")
+
+            for inv_k in inv_ks:
+                params = SimParams(step_size=step_size, inv_k=inv_k)
+
+                pnls = np.empty(num_sims, dtype=np.float64)
+                inv_stds = np.empty(num_sims, dtype=np.float64)
+
+                ss = int(round(step_size * 10000))
+                ik = int(round(inv_k * 100000))
+                seeds = [base_seed + 1_000_000 * ss + 10_000 * ik + i for i in range(num_sims)]
+
+                with ProcessPoolExecutor(max_workers=max_workers) as ex:
+                    fut_to_i = {ex.submit(run_one, params, seeds[i]): i for i in range(num_sims)}
+                    for fut in as_completed(fut_to_i):
+                        i = fut_to_i[fut]
+                        pnl, inv_std = fut.result()
+                        pnls[i] = pnl
+                        inv_stds[i] = inv_std
+
+                mean_pnl = float(np.mean(pnls))
+                std_pnl = float(np.std(pnls))
+                mean_inv_std = float(np.mean(inv_stds))
+                sharpe_like = mean_pnl / std_pnl if std_pnl > 1e-12 else float("inf")
+                se_pnl = std_pnl / (num_sims ** 0.5)
+
+                print(f"\n--- Strategy (inv_k = {inv_k}) ---")
+                print(f"    Mean Final PnL: ${mean_pnl:.2f} ± {se_pnl:.2f} (SE)")
+                print(f"    Std Final PnL:  ${std_pnl:.2f}")
+                print(f"    Mean Inv Std:   {mean_inv_std:.2f} units")
+                print(f"    Sharpe-like:    {sharpe_like:.2f}")
+
+                writer.writerow([
+                    step_size,
+                    inv_k,
+                    mean_pnl,
+                    std_pnl,
+                    se_pnl,
+                    mean_inv_std,
+                    sharpe_like
+                ])
+                f.flush()
+
+    print("\n--- Done ---\n")
+
+
+if __name__ == "__main__":
+    step_sizes_to_test = [0.01, 0.05]
+    inv_ks_to_test = [0.0, 0.001, 0.005, 0.01, 0.02]
+    num_simulations = 500
+
+    run_grid(
+        step_sizes=step_sizes_to_test,
+        inv_ks=inv_ks_to_test,
+        num_sims=num_simulations,
+        max_workers=4,
+    )
